@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SingFlow Mixer</title>
+</head>
+<body>
+  <h1>🎶 SingFlow - Audio Mixer Test</h1>
+
+  <label>Upload Voice Recording:</label>
+  <input type="file" id="voice" accept="audio/*"><br><br>
+
+  <label>Upload Backing Track:</label>
+  <input type="file" id="backing" accept="audio/*"><br><br>
+
+  <button id="mix">Mix & Play</button>
+
+  <h3>Preview:</h3>
+  <audio id="result" controls></audio>
+
+  <script>
+    const mixButton = document.getElementById('mix');
+    const resultAudio = document.getElementById('result');
+
+    mixButton.addEventListener('click', async () => {
+      const voiceFile = document.getElementById('voice').files[0];
+      const backingFile = document.getElementById('backing').files[0];
+      if (!voiceFile || !backingFile) {
+        alert('Please upload both files first.');
+        return;
+      }
+
+      const ctx = new AudioContext();
+      const [voiceBuffer, backingBuffer] = await Promise.all([
+        voiceFile.arrayBuffer().then(d => ctx.decodeAudioData(d)),
+        backingFile.arrayBuffer().then(d => ctx.decodeAudioData(d))
+      ]);
+
+      const duration = Math.max(voiceBuffer.duration, backingBuffer.duration);
+      const output = ctx.createBuffer(2, ctx.sampleRate * duration, ctx.sampleRate);
+
+      for (let ch = 0; ch < 2; ch++) {
+        const out = output.getChannelData(ch);
+        const voice = voiceBuffer.getChannelData(ch % voiceBuffer.numberOfChannels);
+        const backing = backingBuffer.getChannelData(ch % backingBuffer.numberOfChannels);
+        for (let i = 0; i < out.length; i++) {
+          out[i] = (voice[i] || 0) * 0.8 + (backing[i] || 0) * 0.6; // mix ratio
+        }
+      }
+
+      const mixed = ctx.createBufferSource();
+      mixed.buffer = output;
+      mixed.connect(ctx.destination);
+      mixed.start();
+
+      // export result to audio element
+      const offline = new OfflineAudioContext(2, ctx.sampleRate * duration, ctx.sampleRate);
+      const v = offline.createBufferSource(); v.buffer = voiceBuffer;
+      const b = offline.createBufferSource(); b.buffer = backingBuffer;
+      v.connect(offline.destination); b.connect(offline.destination);
+      v.start(0); b.start(0);
+      const rendered = await offline.startRendering();
+
+      const wav = audioBufferToWav(rendered);
+      const blob = new Blob([wav], { type: 'audio/wav' });
+      resultAudio.src = URL.createObjectURL(blob);
+    });
+
+    // helper: convert to WAV
+    function audioBufferToWav(buffer) {
+      const numOfChan = buffer.numberOfChannels,
+            length = buffer.length * numOfChan * 2 + 44,
+            bufferView = new ArrayBuffer(length),
+            view = new DataView(bufferView),
+            channels = [], sampleRate = buffer.sampleRate;
+      let offset = 0;
+
+      function writeString(s) { for (let i = 0; i < s.length; i++) view.setUint8(offset + i, s.charCodeAt(i)); offset += s.length; }
+
+      writeString('RIFF'); view.setUint32(offset, 36 + buffer.length * numOfChan * 2, true); offset += 4;
+      writeString('WAVE'); writeString('fmt '); view.setUint32(offset, 16, true); offset += 4;
+      view.setUint16(offset, 1, true); offset += 2; view.setUint16(offset, numOfChan, true); offset += 2;
+      view.setUint32(offset, sampleRate, true); offset += 4;
+      view.setUint32(offset, sampleRate * 2 * numOfChan, true); offset += 4;
+      view.setUint16(offset, numOfChan * 2, true); offset += 2; view.setUint16(offset, 16, true); offset += 2;
+      writeString('data'); view.setUint32(offset, buffer.length * numOfChan * 2, true); offset += 4;
+      for (let i = 0; i < buffer.length; i++) for (let ch = 0; ch < numOfChan; ch++) {
+        const sample = Math.max(-1, Math.min(1, buffer.getChannelData(ch)[i]));
+        view.setInt16(offset, sample < 0 ? sample * 0x8000 : sample * 0x7fff, true); offset += 2;
+      }
+      return bufferView;
+    }
+  </script>
+</body>
+</html>
